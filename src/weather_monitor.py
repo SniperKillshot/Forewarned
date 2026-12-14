@@ -21,7 +21,7 @@ class WeatherMonitor:
             config: Configuration dictionary
             ha_client: Home Assistant client instance
             shared_state: Shared state dictionary for web UI
-            tak_feed: Optional TakFeed; gets every Queensland CAP warning each cycle
+            tak_feed: Optional TakChannels; gets every Australian CAP warning each cycle
         """
         self.config = config
         self.ha_client = ha_client
@@ -77,7 +77,7 @@ class WeatherMonitor:
             if current_alerts is not None:
                 await self.update_alerts(current_alerts)
 
-            # The TAK feed shows every Queensland warning, not only Townsville's.
+            # The TAK feed shows every Australian warning, not only Townsville's.
             # Skipped when the FTP fetch failed, so a dropout doesn't clear the map.
             if self.tak_feed is not None and self._cap_docs is not None:
                 try:
@@ -119,8 +119,21 @@ class WeatherMonitor:
 
                 logger.info(f"Successfully parsed {parsed_count} warning files")
 
+                # The TAK feed covers every state: fetch the other states' CAP files too
+                cap_files = [f for f in files if f.lower().endswith('.cap.xml')]
+                if self.tak_feed is not None:
+                    others = [f for f in file_list if f.lower().endswith('.cap.xml') and not f.upper().startswith('IDQ')]
+                    for filename in others:
+                        try:
+                            buf = io.BytesIO()
+                            ftp.retrbinary(f'RETR {filename}', buf.write)
+                            cap_docs[filename.split('.')[0].upper()] = buf.getvalue()
+                        except Exception as e:
+                            logger.error(f"Error downloading {filename}: {e}")
+                    cap_files += others
+
                 # A CAP file that failed to download would look like a warning ending
-                expected = {f.split('.')[0].upper() for f in files if f.lower().endswith('.cap.xml')}
+                expected = {f.split('.')[0].upper() for f in cap_files}
                 missing = expected - set(cap_docs)
                 if missing:
                     logger.warning(f"TAK feed skipped this cycle: could not read {', '.join(sorted(missing))}")

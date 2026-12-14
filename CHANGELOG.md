@@ -2,17 +2,24 @@
 
 ## [1.0.67] - 2026-12-14
 ### Added
-- TAK Server feed (`tak_*` options, off by default). Every current
-  Queensland BOM warning is sent to a TAK Server as filled polygons coloured
-  by CAP severity, with the warning text in the shape's remarks, plus a
-  GeoChat message when a warning is issued, changes headline or severity, or
-  ends. Polygons come from BOM's boundary files (public warning districts,
-  marine zones, fire weather districts, flood catchments), downloaded monthly
-  and cached simplified in `/data/tak_boundaries.json`, because BOM's CAP
-  warnings only name area codes. The feed connects with a TAK client
-  certificate read from `/ssl` (now mapped read-only), so only users in that
-  certificate's TAK group receive it. A cycle in which any CAP file failed to
-  download is skipped for TAK, so a dropout can't clear the map.
+- TAK Server feed (`tak_*` options, off by default). Every current BOM
+  warning in Australia is sent to a TAK Server as filled polygons coloured by
+  CAP severity, with the warning text in the shape's details, plus a GeoChat
+  message when a warning is issued, changes headline or severity, or ends.
+- One channel per state (TAK groups `Weather-QLD` ... `Weather-NT`, ACT in
+  NSW), each sent with its own client certificate from `/ssl/forewarned/`
+  (now mapped read-only), because the TAK Server delivers a client's traffic
+  to all of its groups. ATAK users switch the state channels on and off.
+  `tak_states` picks which states are sent; a state without a certificate is
+  skipped.
+- Polygons come from BOM's boundary files (public warning districts, marine
+  zones, fire weather districts, flood catchments), downloaded monthly and
+  cached simplified in `/data/tak_boundaries.json`, because BOM's CAP
+  warnings only name area codes. National warnings are split by the state of
+  each area.
+- With the feed on, the other states' CAP files are downloaded too. A cycle
+  in which any CAP file failed to download is skipped for TAK, so a dropout
+  can't clear the map.
 
 ## [1.0.66] - 2026-08-26
 ### Fixed

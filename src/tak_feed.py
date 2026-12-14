@@ -1,16 +1,18 @@
 """Push BOM warnings to a TAK Server as filled polygons and GeoChat messages.
 
-The weather monitor hands over the CAP (.cap.xml) version of every warning it
-downloads. BOM's CAP warnings name their areas by AMOC area code (QLD_PW015 and
-so on) instead of carrying polygons, so the shapes come from BOM's own boundary
-files (ftp.bom.gov.au/anon/home/adfd/spatial), downloaded once, cut down to one
-state, simplified and cached.
+The weather monitor hands over the CAP (.cap.xml) version of every warning BOM
+lists, nationally. BOM's CAP warnings name their areas by AMOC area code
+(QLD_PW015 and so on) instead of carrying polygons, so the shapes come from
+BOM's own boundary files (ftp.bom.gov.au/anon/home/adfd/spatial), downloaded
+once a month, simplified and cached.
 
-Each cycle sends every current warning area as a CoT shape, deletes shapes for
-areas that are no longer warned, and posts a GeoChat message to All Chat Rooms
-when a warning is issued, changes its headline or severity, or ends. The TAK
-Server only delivers these to users who share a group with this feed's client
-certificate, which is what makes the feed a "channel".
+There is one channel per state: a TAK group (Weather-QLD, Weather-NSW, ...)
+with its own client certificate, because the TAK Server delivers a client's
+traffic to every group that client is in. ATAK users switch channels on and
+off themselves. Each cycle, each channel sends its state's warning areas as CoT
+shapes, deletes shapes for areas no longer warned, and posts a GeoChat message
+to All Chat Rooms when a warning is issued, changes its headline or severity,
+or ends.
 """
 import io
 import json
@@ -340,37 +342,93 @@ def warning_message(kind, warning_summary):
     return '\n'.join(lines)
 
 
-# --- Feed -------------------------------------------------------------------
+# --- Channels ---------------------------------------------------------------
+
+STATES = ['QLD', 'NSW', 'VIC', 'SA', 'WA', 'TAS', 'NT']
+# BOM product id prefix -> state channel. ACT warnings come from the NSW office.
+PRODUCT_STATES = {'IDQ': 'QLD', 'IDN': 'NSW', 'IDV': 'VIC', 'IDS': 'SA', 'IDW': 'WA', 'IDT': 'TAS', 'IDD': 'NT'}
+
+
+def code_state(code):
+    state = code.split('_')[0].upper()
+    return 'NSW' if state == 'ACT' else state
+
+
+def product_state(product_id):
+    return PRODUCT_STATES.get(product_id[:3].upper())
+
+
+class BoundaryStore:
+    """BOM warning area outlines for all of Australia, cached on disk and rebuilt monthly."""
+
+    def __init__(self, data_dir, fetch=fetch_bom_spatial):
+        self.path = os.path.join(data_dir, 'tak_boundaries.json')
+        self.fetch = fetch
+        self.areas = None
+        self._attempt = 0
+
+    def get(self, now_ts):
+        if self.areas is None:
+            try:
+                with open(self.path) as f:
+                    cached = json.load(f)
+                if cached.get('scope') == 'AU' and now_ts - cached.get('built', 0) < BOUNDARY_MAX_AGE:
+                    self.areas = cached['areas']
+                    logger.info("TAK feed: loaded %d warning area boundaries from cache", len(self.areas))
+            except (OSError, ValueError, KeyError):
+                pass
+        stale = self.areas is None
+        if not stale:
+            try:
+                stale = now_ts - os.path.getmtime(self.path) >= BOUNDARY_MAX_AGE
+            except OSError:
+                stale = True
+        if stale and now_ts - self._attempt >= BOUNDARY_RETRY:
+            self._attempt = now_ts
+            try:
+                logger.info("TAK feed: downloading BOM warning area boundaries (once a month, takes a minute or two)")
+                areas = build_boundaries(self.fetch, '')
+                tmp = self.path + '.tmp'
+                with open(tmp, 'w') as f:
+                    json.dump({'scope': 'AU', 'built': now_ts, 'areas': areas}, f)
+                os.replace(tmp, self.path)
+                self.areas = areas
+                logger.info("TAK feed: built %d warning area boundaries", len(areas))
+            except Exception as e:
+                logger.error("TAK feed: could not build warning area boundaries: %s", e)
+        return self.areas
+
 
 class TakFeed:
-    """Keeps a TAK Server's picture of current warnings in step with BOM."""
+    """Keeps one state's channel on a TAK Server in step with BOM.
 
-    def __init__(self, config, data_dir, state_prefix='QLD_', fetch=fetch_bom_spatial, sender=None):
+    The channel is a TAK group: the state's client certificate is in it, and the
+    server delivers what this feed sends to that group's members only.
+    """
+
+    def __init__(self, config, data_dir, channel, boundaries, sender=None):
+        self.channel = channel
         self.host = config['host']
         self.port = int(config.get('port', 8089))
-        self.cert = config.get('cert_file')
-        self.key = config.get('key_file')
-        self.ca = config.get('ca_file')
-        self.callsign = config.get('callsign') or 'Forewarned'
+        cert_dir = config.get('cert_dir') or '/ssl/forewarned'
+        self.cert = os.path.join(cert_dir, channel.lower() + '.pem')
+        self.key = os.path.join(cert_dir, channel.lower() + '.key')
+        self.ca = os.path.join(cert_dir, 'ca.pem')
+        self.callsign = '%s %s' % (config.get('callsign') or 'Forewarned', channel)
         self.chat = config.get('chat_enabled', True)
         self.stale_after = int(config.get('stale_after', 1800))
-        self.state_prefix = state_prefix
-        self.fetch = fetch
+        self.boundaries = boundaries
         self.send = sender or self._send_tls
-        self.boundary_path = os.path.join(data_dir, 'tak_boundaries.json')
-        self.state_path = os.path.join(data_dir, 'tak_state.json')
-        self.boundaries = None
-        self._boundary_attempt = 0
+        self.state_path = os.path.join(data_dir, 'tak_state_%s.json' % channel.lower())
         self.state = self._load_state()
 
-    # state ---------------------------------------------------------------
     def _load_state(self):
         try:
             with open(self.state_path) as f:
                 state = json.load(f)
         except (OSError, ValueError):
             state = {}
-        state.setdefault('sender_uid', 'Forewarned-' + uuid.uuid4().hex[:12])
+        state.setdefault('sender_uid', 'Forewarned-%s-%s' % (self.channel, uuid.uuid4().hex[:12]))
         state.setdefault('sent_uids', [])
         state.setdefault('warnings', {})
         return state
@@ -381,55 +439,26 @@ class TakFeed:
             json.dump(self.state, f)
         os.replace(tmp, self.state_path)
 
-    # boundaries ------------------------------------------------------------
-    def _ensure_boundaries(self, now_ts):
-        if self.boundaries is None:
-            try:
-                with open(self.boundary_path) as f:
-                    cached = json.load(f)
-                if cached.get('prefix') == self.state_prefix and now_ts - cached.get('built', 0) < BOUNDARY_MAX_AGE:
-                    self.boundaries = cached['areas']
-                    logger.info("TAK feed: loaded %d warning area boundaries from cache", len(self.boundaries))
-            except (OSError, ValueError, KeyError):
-                pass
-        stale = self.boundaries is None
-        if not stale:
-            try:
-                stale = now_ts - os.path.getmtime(self.boundary_path) >= BOUNDARY_MAX_AGE
-            except OSError:
-                stale = True
-        if stale and now_ts - self._boundary_attempt >= BOUNDARY_RETRY:
-            self._boundary_attempt = now_ts
-            try:
-                logger.info("TAK feed: downloading BOM warning area boundaries (once a month, takes a minute)")
-                areas = build_boundaries(self.fetch, self.state_prefix)
-                tmp = self.boundary_path + '.tmp'
-                with open(tmp, 'w') as f:
-                    json.dump({'prefix': self.state_prefix, 'built': now_ts, 'areas': areas}, f)
-                os.replace(tmp, self.boundary_path)
-                self.boundaries = areas
-                logger.info("TAK feed: built %d warning area boundaries", len(areas))
-            except Exception as e:
-                logger.error("TAK feed: could not build warning area boundaries: %s", e)
-        return self.boundaries
-
-    # one cycle ---------------------------------------------------------------
     def update(self, cap_docs, now=None):
-        """cap_docs: {product id: CAP XML bytes} for every warning BOM currently lists."""
+        """cap_docs: {product id: CAP XML bytes} for every warning BOM currently lists, any state."""
         now = now or datetime.now(timezone.utc)
-        boundaries = self._ensure_boundaries(now.timestamp())
+        boundaries = self.boundaries.get(now.timestamp())
         stale = now + timedelta(seconds=self.stale_after)
 
-        warnings = {}
-        for pid, xml in cap_docs.items():
+        events, uids, summaries = [], set(), {}
+        for pid, xml in sorted(cap_docs.items()):
+            home = product_state(pid)
+            if home not in (None, self.channel):
+                continue  # another state's warning (national ones are split by area below)
             try:
-                warnings[pid] = parse_cap(xml, pid)
+                warning = parse_cap(xml, pid)
             except Exception as e:
                 logger.warning("TAK feed: could not parse %s: %s", pid, e)
-
-        events, uids, summaries = [], set(), {}
-        for pid, warning in sorted(warnings.items()):
+                continue
             infos = current_infos(warning, now)
+            if home is None:
+                # National product: keep only the parts in this state
+                infos = [i for i in infos if any(code_state(c) == self.channel for a in i['areas'] for c in a['codes'])]
             if not infos:
                 continue
             expiries = [i['expires'] for i in infos if i['expires']]
@@ -445,17 +474,18 @@ class TakFeed:
                 for a, area in enumerate(info['areas']):
                     for code in area['codes']:
                         district = (boundaries or {}).get(code)
-                        if not district:
+                        if not district or code_state(code) != self.channel:
                             continue
                         for k, ring in enumerate(district['rings']):
-                            uid = 'forewarned.%s.%d.%s.%d' % (pid, n, code, k)
+                            uid = 'forewarned.%s.%s.%d.%s.%d' % (self.channel, pid, n, code, k)
                             uids.add(uid)
                             title = '%s: %s' % (info['event'] or pid, district['name'])
                             events.append(shape_cot(uid, ring, title, info, now, stale))
-                    for k, ring in enumerate(area['polygons']):
-                        uid = 'forewarned.%s.%d.poly%d.%d' % (pid, n, a, k)
-                        uids.add(uid)
-                        events.append(shape_cot(uid, ring, info['event'] or pid, info, now, stale))
+                    if home is not None:
+                        for k, ring in enumerate(area['polygons']):
+                            uid = 'forewarned.%s.%s.%d.poly%d.%d' % (self.channel, pid, n, a, k)
+                            uids.add(uid)
+                            events.append(shape_cot(uid, ring, info['event'] or pid, info, now, stale))
 
         sent = set(self.state['sent_uids'])
         if boundaries is None:
@@ -465,26 +495,28 @@ class TakFeed:
 
         if self.chat:
             known = self.state['warnings']
+            sender = self.state['sender_uid']
             for pid, summary in summaries.items():
                 previous = known.get(pid)
                 if previous is None:
-                    events.append(chat_cot(self.state['sender_uid'], self.callsign, warning_message('WARNING', summary), now))
+                    events.append(chat_cot(sender, self.callsign, warning_message('WARNING', summary), now))
                 elif (previous['headline'], previous['severity']) != (summary['headline'], summary['severity']):
-                    events.append(chat_cot(self.state['sender_uid'], self.callsign, warning_message('UPDATE', summary), now))
+                    events.append(chat_cot(sender, self.callsign, warning_message('UPDATE', summary), now))
             for pid in sorted(set(known) - set(summaries)):
-                events.append(chat_cot(self.state['sender_uid'], self.callsign, warning_message('ENDED', known[pid]), now))
+                events.append(chat_cot(sender, self.callsign, warning_message('ENDED', known[pid]), now))
 
         if not events:
             return
         try:
             self.send(events)
         except Exception as e:
-            logger.error("TAK feed: send to %s:%s failed: %s", self.host, self.port, e)
+            logger.error("TAK feed %s: send to %s:%s failed: %s", self.channel, self.host, self.port, e)
             return
         self.state['sent_uids'] = sorted(uids)
         self.state['warnings'] = summaries
         self._save_state()
-        logger.info("TAK feed: %d warnings, %d shapes, %d CoT events sent", len(summaries), len(uids), len(events))
+        logger.info("TAK feed %s: %d warnings, %d shapes, %d CoT events sent",
+                    self.channel, len(summaries), len(uids), len(events))
 
     def _send_tls(self, events):
         ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=self.ca)
@@ -504,3 +536,31 @@ class TakFeed:
                         pass
                 except (socket.timeout, ssl.SSLError, OSError):
                     pass
+
+
+class TakChannels:
+    """One TakFeed per configured state that has a certificate, sharing the boundaries."""
+
+    def __init__(self, config, data_dir, fetch=fetch_bom_spatial, sender_factory=None):
+        self.boundaries = BoundaryStore(data_dir, fetch)
+        cert_dir = config.get('cert_dir') or '/ssl/forewarned'
+        self.feeds = []
+        for channel in [s.upper() for s in (config.get('states') or STATES)]:
+            if channel not in STATES:
+                logger.warning("TAK feed: unknown state %r ignored", channel)
+                continue
+            if sender_factory is None:
+                missing = [p for p in (channel.lower() + '.pem', channel.lower() + '.key', 'ca.pem')
+                           if not os.path.isfile(os.path.join(cert_dir, p))]
+                if missing:
+                    logger.warning("TAK feed: %s channel off, missing %s in %s", channel, ', '.join(missing), cert_dir)
+                    continue
+            sender = sender_factory(channel) if sender_factory else None
+            self.feeds.append(TakFeed(config, data_dir, channel, self.boundaries, sender=sender))
+
+    def update(self, cap_docs, now=None):
+        for feed in self.feeds:
+            try:
+                feed.update(cap_docs, now)
+            except Exception as e:
+                logger.error("TAK feed %s: %s", feed.channel, e)

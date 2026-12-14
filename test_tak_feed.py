@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 from lxml import etree
 
 from src import tak_feed
-from src.tak_feed import (TakFeed, build_boundaries, parse_cap, read_dbf, read_shp_polygons,
-                          ring_area, simplify_ring)
+from src.tak_feed import (BoundaryStore, TakChannels, TakFeed, build_boundaries, code_state, parse_cap,
+                          read_dbf, read_shp_polygons, ring_area, simplify_ring)
 
 NOW = datetime(2026, 12, 14, 6, 0, tzinfo=timezone.utc)
 
@@ -127,9 +127,10 @@ class Recorder:
         return [e for e in self.batches[-1] if e.get('type') == cot_type]
 
 
-def make_feed(tmp_path, **cfg):
+def make_feed(tmp_path, channel='QLD', **cfg):
     rec = Recorder()
-    feed = TakFeed({'host': 'tak', **cfg}, str(tmp_path), fetch=fake_fetch(boundary_files()), sender=rec)
+    store = BoundaryStore(str(tmp_path), fetch=fake_fetch(boundary_files()))
+    feed = TakFeed({'host': 'tak', **cfg}, str(tmp_path), channel, store, sender=rec)
     return feed, rec
 
 
@@ -139,14 +140,14 @@ def test_full_cycle(tmp_path):
     # Issued: two districts drawn, one chat message
     feed.update({'IDQ21013': cap()}, now=NOW)
     shapes = rec.last('u-d-f')
-    assert sorted(s.get('uid') for s in shapes) == ['forewarned.IDQ21013.0.QLD_PW001.0', 'forewarned.IDQ21013.0.QLD_PW015.0']
+    assert sorted(s.get('uid') for s in shapes) == ['forewarned.QLD.IDQ21013.0.QLD_PW001.0', 'forewarned.QLD.IDQ21013.0.QLD_PW015.0']
     s = shapes[0]
     assert s.find('detail/strokeColor').get('value') == str(0xFFE53935 - (1 << 32))
     assert len(s.findall('detail/link')) == 5
     assert 'Severe heatwave' in s.find('detail/remarks').text
     chats = rec.last('b-t-f')
     assert len(chats) == 1 and chats[0].find('detail/remarks').text.startswith('[BOM WARNING]')
-    assert chats[0].find('detail/__chat').get('senderCallsign') == 'Forewarned'
+    assert chats[0].find('detail/__chat').get('senderCallsign') == 'Forewarned QLD'
 
     # Same warning again: shapes re-sent, no chat
     feed.update({'IDQ21013': cap()}, now=NOW + timedelta(minutes=5))
@@ -154,13 +155,13 @@ def test_full_cycle(tmp_path):
 
     # Area shrinks and severity rises: one area deleted, one UPDATE chat
     feed.update({'IDQ21013': cap(severity='Extreme', codes=('QLD_PW015',))}, now=NOW + timedelta(minutes=10))
-    assert [d.find('detail/link').get('uid') for d in rec.last('t-x-d-d')] == ['forewarned.IDQ21013.0.QLD_PW001.0']
+    assert [d.find('detail/link').get('uid') for d in rec.last('t-x-d-d')] == ['forewarned.QLD.IDQ21013.0.QLD_PW001.0']
     assert rec.last('b-t-f')[0].find('detail/remarks').text.startswith('[BOM UPDATE]')
 
     # Cancelled: everything deleted, ENDED chat
     feed.update({'IDQ21013': cap(msg_type='Cancel')}, now=NOW + timedelta(minutes=15))
     assert not rec.last('u-d-f')
-    assert [d.find('detail/link').get('uid') for d in rec.last('t-x-d-d')] == ['forewarned.IDQ21013.0.QLD_PW015.0']
+    assert [d.find('detail/link').get('uid') for d in rec.last('t-x-d-d')] == ['forewarned.QLD.IDQ21013.0.QLD_PW015.0']
     assert rec.last('b-t-f')[0].find('detail/remarks').text.startswith('[BOM ENDED]')
 
     # Nothing left: nothing to send
@@ -200,10 +201,11 @@ def test_failed_send_is_retried(tmp_path):
 def test_no_boundaries_keeps_existing_shapes(tmp_path):
     feed, rec = make_feed(tmp_path)
     feed.update({'IDQ21013': cap()}, now=NOW)
-    feed.boundaries = None
-    feed.fetch = lambda name: (_ for _ in ()).throw(OSError('ftp down'))
+    store = feed.boundaries
+    store.areas = None
+    store.fetch = lambda name: (_ for _ in ()).throw(OSError('ftp down'))
     import os
-    os.remove(feed.boundary_path)
+    os.remove(store.path)
     feed.update({'IDQ21013': cap()}, now=NOW + timedelta(minutes=5))
     assert not rec.last('t-x-d-d')
 
@@ -211,5 +213,54 @@ def test_no_boundaries_keeps_existing_shapes(tmp_path):
 def test_cap_polygon_drawn_and_chat_off(tmp_path):
     feed, rec = make_feed(tmp_path, chat_enabled=False)
     feed.update({'IDQ99999': cap(codes=(), polygon='-19,146 -19,147 -20,147 -19,146')}, now=NOW)
-    assert [s.get('uid') for s in rec.last('u-d-f')] == ['forewarned.IDQ99999.0.poly0.0']
+    assert [s.get('uid') for s in rec.last('u-d-f')] == ['forewarned.QLD.IDQ99999.0.poly0.0']
     assert not rec.last('b-t-f')
+
+
+def test_other_states_warnings_stay_out_of_this_channel(tmp_path):
+    feed, rec = make_feed(tmp_path, channel='QLD')
+    feed.update({'IDN21013': cap(codes=('NSW_PW001',))}, now=NOW)
+    assert not rec.batches
+    nsw, rec2 = make_feed(tmp_path, channel='NSW')
+    nsw.update({'IDN21013': cap(codes=('NSW_PW001',))}, now=NOW)
+    assert [s.get('uid') for s in rec2.last('u-d-f')] == ['forewarned.NSW.IDN21013.0.NSW_PW001.0']
+    assert rec2.last('b-t-f')[0].find('detail/__chat').get('senderCallsign') == 'Forewarned NSW'
+
+
+def test_national_warning_split_by_area_state(tmp_path):
+    qld, rq = make_feed(tmp_path, channel='QLD')
+    nsw, rn = make_feed(tmp_path, channel='NSW')
+    doc = {'IDZ00001': cap(codes=('QLD_PW001', 'NSW_PW001'))}
+    qld.update(doc, now=NOW)
+    nsw.update(doc, now=NOW)
+    assert [s.get('uid') for s in rq.last('u-d-f')] == ['forewarned.QLD.IDZ00001.0.QLD_PW001.0']
+    assert [s.get('uid') for s in rn.last('u-d-f')] == ['forewarned.NSW.IDZ00001.0.NSW_PW001.0']
+    vic, rv = make_feed(tmp_path, channel='VIC')
+    vic.update(doc, now=NOW)
+    assert not rv.batches
+
+
+def test_act_codes_belong_to_nsw():
+    assert code_state('ACT_PW001') == 'NSW' and code_state('QLD_MW005') == 'QLD'
+
+
+def test_channels_skip_states_without_certificates(tmp_path):
+    certs = tmp_path / 'certs'
+    certs.mkdir()
+    for name in ('qld.pem', 'qld.key', 'ca.pem', 'nsw.pem'):
+        (certs / name).write_text('x')
+    channels = TakChannels({'host': 'tak', 'cert_dir': str(certs)}, str(tmp_path), fetch=fake_fetch(boundary_files()))
+    assert [f.channel for f in channels.feeds] == ['QLD']   # NSW has no key, the rest nothing
+    assert channels.feeds[0].cert.endswith('qld.pem')
+
+
+def test_channels_update_each_state(tmp_path):
+    recs = {}
+
+    def factory(channel):
+        recs[channel] = Recorder()
+        return recs[channel]
+    channels = TakChannels({'host': 'tak', 'states': ['qld', 'nsw']}, str(tmp_path),
+                           fetch=fake_fetch(boundary_files()), sender_factory=factory)
+    channels.update({'IDQ21013': cap(), 'IDN21013': cap(codes=('NSW_PW001',))}, now=NOW)
+    assert len(recs['QLD'].last('u-d-f')) == 2 and len(recs['NSW'].last('u-d-f')) == 1

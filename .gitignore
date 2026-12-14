@@ -28,6 +28,6 @@ Thumbs.db
 *.bak
 
 # TAK feed data when run outside the addon
-tak_state.json
+tak_state*.json
 tak_boundaries.json
 *.json.tmp

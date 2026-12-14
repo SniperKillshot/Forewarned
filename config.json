@@ -36,9 +36,8 @@
     "tak_enabled": false,
     "tak_host": "",
     "tak_port": 8089,
-    "tak_cert_file": "/ssl/forewarned/tak.pem",
-    "tak_key_file": "/ssl/forewarned/tak.key",
-    "tak_ca_file": "/ssl/forewarned/ca.pem",
+    "tak_cert_dir": "/ssl/forewarned",
+    "tak_states": ["QLD", "NSW", "VIC", "SA", "WA", "TAS", "NT"],
     "tak_callsign": "Forewarned",
     "tak_chat_enabled": true
   },
@@ -70,9 +69,8 @@
     "tak_enabled": "bool?",
     "tak_host": "str?",
     "tak_port": "port?",
-    "tak_cert_file": "str?",
-    "tak_key_file": "str?",
-    "tak_ca_file": "str?",
+    "tak_cert_dir": "str?",
+    "tak_states": ["list(QLD|NSW|VIC|SA|WA|TAS|NT)"],
     "tak_callsign": "str?",
     "tak_chat_enabled": "bool?"
   },

@@ -186,9 +186,8 @@ def load_config():
                 'enabled': default_config.get('tak_enabled', False),
                 'host': default_config.get('tak_host', ''),
                 'port': default_config.get('tak_port', 8089),
-                'cert_file': default_config.get('tak_cert_file', '/ssl/forewarned/tak.pem'),
-                'key_file': default_config.get('tak_key_file', '/ssl/forewarned/tak.key'),
-                'ca_file': default_config.get('tak_ca_file', '/ssl/forewarned/ca.pem'),
+                'cert_dir': default_config.get('tak_cert_dir', '/ssl/forewarned'),
+                'states': default_config.get('tak_states') or ['QLD', 'NSW', 'VIC', 'SA', 'WA', 'TAS', 'NT'],
                 'callsign': default_config.get('tak_callsign', 'Forewarned'),
                 'chat_enabled': default_config.get('tak_chat_enabled', True),
             }
