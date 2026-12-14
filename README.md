@@ -35,7 +35,8 @@ A Home Assistant addon for monitoring weather alerts and Emergency Operations Ce
 
 - **TAK Server Feed (optional)**
   - Every current BOM warning in Australia drawn on ATAK/WinTAK/iTAK maps as
-    filled polygons, coloured by severity, with the warning text attached
+    filled polygons, coloured by type (warning, watch, advice, cancelled),
+    with the warning text attached
   - GeoChat message when a warning is issued, changes headline or severity,
     or ends
   - One TAK channel per state, which users switch on and off in ATAK
@@ -139,10 +140,24 @@ simplified shapes in `/data/tak_boundaries.json`.
 4. Add TAK users to the `Weather-*` groups they may follow. In ATAK they
    then turn each state's channel on or off.
 
-Each state's warning areas are drawn as filled polygons coloured by CAP
-severity (yellow minor, orange moderate, red severe, purple extreme), with the
-warning text in the shape's details. GeoChat messages go to All Chat Rooms in
-that channel when a warning is issued, changes headline or severity, or ends.
+Each state's warning areas are drawn as filled polygons coloured by warning
+type, with the warning text in the shape's details:
+
+| Type | Colour | Taken from the headline |
+|---|---|---|
+| Warning | Red | anything not below |
+| Watch | Orange | "Watch" (Flood Watch, Watch and Act) |
+| Advice | Yellow | "Advice" or "Advisory" |
+| Cancelled | Green, dashed, fainter | "Cancellation", or a CAP Cancel message |
+
+BOM's CAP has no explicit warning level, so the type comes from the wording.
+One BOM product can mix types: a heatwave warning often carries a
+cancellation for some districts, and each part gets its own colour.
+Cancelled areas stay on the map until BOM stops listing the cancellation.
+
+GeoChat messages go to All Chat Rooms in that channel when a warning is
+issued (`[BOM WARNING]`, `[BOM WATCH]`, `[BOM ADVICE]`), changes
+(`[BOM UPDATE]`), is cancelled (`[BOM CANCELLED]`) or ends (`[BOM ENDED]`).
 Shapes are re-sent every check and go stale 30 minutes after the last one, so
 devices that connect later catch up, and a stopped addon doesn't leave old
 warnings on the map. Ended warnings are deleted from the map straight away.

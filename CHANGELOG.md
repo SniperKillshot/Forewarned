@@ -4,8 +4,11 @@
 ### Added
 - TAK Server feed (`tak_*` options, off by default). Every current BOM
   warning in Australia is sent to a TAK Server as filled polygons coloured by
-  CAP severity, with the warning text in the shape's details, plus a GeoChat
-  message when a warning is issued, changes headline or severity, or ends.
+  warning type (warning red, watch orange, advice yellow, cancelled dashed
+  green), worked out per CAP info block from the headline because BOM's CAP
+  has no explicit level. The warning text is in the shape's details, and a
+  GeoChat message goes out when a warning is issued, changes, is cancelled or
+  ends.
 - One channel per state (TAK groups `Weather-QLD` ... `Weather-NT`, ACT in
   NSW), each sent with its own client certificate from `/ssl/forewarned/`
   (now mapped read-only), because the TAK Server delivers a client's traffic

@@ -11,8 +11,9 @@ with its own client certificate, because the TAK Server delivers a client's
 traffic to every group that client is in. ATAK users switch channels on and
 off themselves. Each cycle, each channel sends its state's warning areas as CoT
 shapes, deletes shapes for areas no longer warned, and posts a GeoChat message
-to All Chat Rooms when a warning is issued, changes its headline or severity,
-or ends.
+to All Chat Rooms when a warning is issued, changes, is cancelled or ends.
+Polygons are coloured by warning type: warning red, watch orange, advice
+yellow, cancelled green.
 """
 import io
 import json
@@ -49,14 +50,16 @@ SIMPLIFY_TOLERANCE = 0.005  # degrees, about 500 m
 MAX_POINTS = 300            # per ring, after simplification
 MIN_PART_FRACTION = 0.05    # drop islands smaller than this share of the largest part
 
-SEVERITY_COLOURS = {
-    'extreme': 0xFF8E24AA,   # purple
-    'severe': 0xFFE53935,    # red
-    'moderate': 0xFFFB8C00,  # orange
-    'minor': 0xFFFDD835,     # yellow
+# Warning type -> (colour, fill alpha, stroke style). BOM's CAP has no explicit
+# warning level, so the type comes from the headline: see warning_category().
+CATEGORY_STYLES = {
+    'warning': (0xFFE53935, 0x50, 'solid'),     # red
+    'watch': (0xFFFB8C00, 0x50, 'solid'),       # orange
+    'advisory': (0xFFFDD835, 0x50, 'solid'),    # yellow
+    'cancelled': (0xFF43A047, 0x30, 'dashed'),  # green, fainter, dashed
 }
-DEFAULT_COLOUR = 0xFF9E9E9E
-FILL_ALPHA = 0x50
+CATEGORY_LABELS = {'warning': 'WARNING', 'watch': 'WATCH', 'advisory': 'ADVICE', 'cancelled': 'CANCELLED'}
+CATEGORY_ORDER = ['cancelled', 'advisory', 'watch', 'warning']
 SEVERITY_ORDER = ['unknown', 'minor', 'moderate', 'severe', 'extreme']
 
 
@@ -249,14 +252,31 @@ def parse_cap(xml_bytes, product_id):
             'web': text(info, 'web'),
             'areas': areas,
         })
-    return {'id': product_id, 'msg_type': text(root, 'msgType'), 'infos': infos}
+    msg_type = text(root, 'msgType')
+    for info in infos:
+        info['category'] = warning_category(info, msg_type)
+    return {'id': product_id, 'msg_type': msg_type, 'infos': infos}
+
+
+def warning_category(info, msg_type=''):
+    """warning, watch, advisory or cancelled, from the message type and headline wording."""
+    text = ('%s %s' % (info.get('headline', ''), info.get('event', ''))).lower()
+    if msg_type.lower() == 'cancel' or 'cancellation' in text or 'cancelled' in text:
+        return 'cancelled'
+    if 'watch' in text:  # Flood Watch, Cyclone Watch, Watch and Act
+        return 'watch'
+    if 'advice' in text or 'advisory' in text:
+        return 'advisory'
+    return 'warning'
 
 
 def current_infos(warning, now):
-    """The warning's infos still in force: none if it's a cancellation."""
-    if warning['msg_type'].lower() == 'cancel':
-        return []
+    """The warning's infos that haven't expired, cancellations included."""
     return [i for i in warning['infos'] if not i['expires'] or i['expires'] > now]
+
+
+def top_category(infos):
+    return max((i['category'] for i in infos), key=CATEGORY_ORDER.index, default='warning')
 
 
 def top_severity(infos):
@@ -281,13 +301,14 @@ def _local(when):
 
 
 def shape_cot(uid, ring, title, info, now, stale):
-    colour = SEVERITY_COLOURS.get(info['severity'].lower(), DEFAULT_COLOUR)
-    fill = (FILL_ALPHA << 24) | (colour & 0xFFFFFF)
+    colour, alpha, stroke = CATEGORY_STYLES[info['category']]
+    fill = (alpha << 24) | (colour & 0xFFFFFF)
     body = ring[:-1] if ring[0] == ring[-1] else ring
     lat = sum(p[0] for p in body) / len(body)
     lon = sum(p[1] for p in body) / len(body)
     remarks = '\n'.join(x for x in [
         info['headline'],
+        'Type: ' + CATEGORY_LABELS[info['category']].capitalize(),
         '%s, severity %s%s' % (info['event'], info['severity'], ', urgency ' + info['urgency'] if info['urgency'] else ''),
         'Expires: ' + _local(info['expires']),
         '',
@@ -301,11 +322,11 @@ def shape_cot(uid, ring, title, info, now, stale):
         '<event version="2.0" uid=%s type="u-d-f" how="m-g" time="%s" start="%s" stale="%s">'
         '<point lat="%.5f" lon="%.5f" hae="9999999.0" ce="9999999.0" le="9999999.0"/>'
         '<detail>%s<contact callsign=%s/>'
-        '<strokeColor value="%d"/><strokeWeight value="3.0"/><strokeStyle value="solid"/>'
+        '<strokeColor value="%d"/><strokeWeight value="3.0"/><strokeStyle value="%s"/>'
         '<fillColor value="%d"/><labels_on value="true"/>'
         '<remarks>%s</remarks></detail></event>'
     ) % (quoteattr(uid), _ts(now), _ts(now), _ts(stale), lat, lon, links,
-         quoteattr(title), _signed(colour), _signed(fill), escape(remarks))
+         quoteattr(title), _signed(colour), stroke, _signed(fill), escape(remarks))
 
 
 def delete_cot(uid, now):
@@ -334,7 +355,10 @@ def chat_cot(sender_uid, callsign, message, now):
 
 def warning_message(kind, warning_summary):
     lines = ['[BOM %s] %s' % (kind, warning_summary['headline'])]
-    if kind != 'ENDED':
+    if kind == 'CANCELLED':
+        if warning_summary.get('areas'):
+            lines.append('Areas: ' + warning_summary['areas'])
+    elif kind != 'ENDED':
         lines.append('Severity: ' + warning_summary['severity'])
         if warning_summary.get('areas'):
             lines.append('Areas: ' + warning_summary['areas'])
@@ -461,11 +485,14 @@ class TakFeed:
                 infos = [i for i in infos if any(code_state(c) == self.channel for a in i['areas'] for c in a['codes'])]
             if not infos:
                 continue
-            expiries = [i['expires'] for i in infos if i['expires']]
+            # Describe the warning by its active parts; by its cancellations only if that's all there is
+            lead = [i for i in infos if i['category'] != 'cancelled'] or infos
+            expiries = [i['expires'] for i in lead if i['expires']]
             summaries[pid] = {
-                'headline': infos[0]['headline'] or infos[0]['event'] or pid,
-                'severity': top_severity(infos),
-                'areas': '; '.join(a['desc'] for i in infos for a in i['areas'] if a['desc']),
+                'headline': lead[0]['headline'] or lead[0]['event'] or pid,
+                'severity': top_severity(lead),
+                'category': top_category(lead),
+                'areas': '; '.join(a['desc'] for i in lead for a in i['areas'] if a['desc']),
                 'expires_text': _local(max(expiries)) if expiries else 'not stated',
             }
             for n, info in enumerate(warning['infos']):
@@ -479,7 +506,8 @@ class TakFeed:
                         for k, ring in enumerate(district['rings']):
                             uid = 'forewarned.%s.%s.%d.%s.%d' % (self.channel, pid, n, code, k)
                             uids.add(uid)
-                            title = '%s: %s' % (info['event'] or pid, district['name'])
+                            title = '%s%s: %s' % ('Cancelled ' if info['category'] == 'cancelled' else '',
+                                                  info['event'] or pid, district['name'])
                             events.append(shape_cot(uid, ring, title, info, now, stale))
                     if home is not None:
                         for k, ring in enumerate(area['polygons']):
@@ -498,12 +526,22 @@ class TakFeed:
             sender = self.state['sender_uid']
             for pid, summary in summaries.items():
                 previous = known.get(pid)
+                kind = None
                 if previous is None:
-                    events.append(chat_cot(sender, self.callsign, warning_message('WARNING', summary), now))
-                elif (previous['headline'], previous['severity']) != (summary['headline'], summary['severity']):
-                    events.append(chat_cot(sender, self.callsign, warning_message('UPDATE', summary), now))
+                    # A cancellation of a warning never announced here isn't news
+                    if summary['category'] != 'cancelled':
+                        kind = CATEGORY_LABELS[summary['category']]
+                elif summary['category'] == 'cancelled':
+                    if previous.get('category') != 'cancelled':
+                        kind = 'CANCELLED'
+                elif (previous['headline'], previous['severity'], previous.get('category')) != \
+                        (summary['headline'], summary['severity'], summary['category']):
+                    kind = 'UPDATE'
+                if kind:
+                    events.append(chat_cot(sender, self.callsign, warning_message(kind, summary), now))
             for pid in sorted(set(known) - set(summaries)):
-                events.append(chat_cot(sender, self.callsign, warning_message('ENDED', known[pid]), now))
+                if known[pid].get('category') != 'cancelled':  # a cancellation was already announced
+                    events.append(chat_cot(sender, self.callsign, warning_message('ENDED', known[pid]), now))
 
         if not events:
             return

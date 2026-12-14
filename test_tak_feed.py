@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from lxml import etree
 
 from src import tak_feed
-from src.tak_feed import (BoundaryStore, TakChannels, TakFeed, build_boundaries, code_state, parse_cap,
+from src.tak_feed import (BoundaryStore, warning_category, TakChannels, TakFeed, build_boundaries, code_state, parse_cap,
                           read_dbf, read_shp_polygons, ring_area, simplify_ring)
 
 NOW = datetime(2026, 12, 14, 6, 0, tzinfo=timezone.utc)
@@ -158,15 +158,23 @@ def test_full_cycle(tmp_path):
     assert [d.find('detail/link').get('uid') for d in rec.last('t-x-d-d')] == ['forewarned.QLD.IDQ21013.0.QLD_PW001.0']
     assert rec.last('b-t-f')[0].find('detail/remarks').text.startswith('[BOM UPDATE]')
 
-    # Cancelled: everything deleted, ENDED chat
-    feed.update({'IDQ21013': cap(msg_type='Cancel')}, now=NOW + timedelta(minutes=15))
-    assert not rec.last('u-d-f')
+    # Cancelled: areas stay on the map in dashed green, CANCELLED chat
+    feed.update({'IDQ21013': cap(msg_type='Cancel', codes=('QLD_PW015',))}, now=NOW + timedelta(minutes=15))
+    shapes = rec.last('u-d-f')
+    assert [x.get('uid') for x in shapes] == ['forewarned.QLD.IDQ21013.0.QLD_PW015.0']
+    assert shapes[0].find('detail/strokeColor').get('value') == str(0xFF43A047 - (1 << 32))
+    assert shapes[0].find('detail/strokeStyle').get('value') == 'dashed'
+    assert not rec.last('t-x-d-d')
+    assert rec.last('b-t-f')[0].find('detail/remarks').text.startswith('[BOM CANCELLED]')
+
+    # BOM drops the file: shapes deleted, no second message
+    feed.update({}, now=NOW + timedelta(minutes=20))
     assert [d.find('detail/link').get('uid') for d in rec.last('t-x-d-d')] == ['forewarned.QLD.IDQ21013.0.QLD_PW015.0']
-    assert rec.last('b-t-f')[0].find('detail/remarks').text.startswith('[BOM ENDED]')
+    assert not rec.last('b-t-f')
 
     # Nothing left: nothing to send
     n = len(rec.batches)
-    feed.update({}, now=NOW + timedelta(minutes=20))
+    feed.update({}, now=NOW + timedelta(minutes=25))
     assert len(rec.batches) == n
 
 
@@ -183,7 +191,8 @@ def test_state_survives_restart(tmp_path):
     feed2, rec2 = make_feed(tmp_path)
     assert feed2.state['sender_uid'] == sender
     feed2.update({}, now=NOW + timedelta(minutes=5))   # warning gone while we were down
-    assert len(rec2.last('t-x-d-d')) == 2 and rec2.last('b-t-f')
+    assert len(rec2.last('t-x-d-d')) == 2
+    assert rec2.last('b-t-f')[0].find('detail/remarks').text.startswith('[BOM ENDED]')
 
 
 def test_failed_send_is_retried(tmp_path):
@@ -264,3 +273,49 @@ def test_channels_update_each_state(tmp_path):
                            fetch=fake_fetch(boundary_files()), sender_factory=factory)
     channels.update({'IDQ21013': cap(), 'IDN21013': cap(codes=('NSW_PW001',))}, now=NOW)
     assert len(recs['QLD'].last('u-d-f')) == 2 and len(recs['NSW'].last('u-d-f')) == 1
+
+
+def test_warning_category_from_headline():
+    def cat(headline, msg_type='Alert', event=''):
+        return warning_category({'headline': headline, 'event': event}, msg_type)
+    assert cat('Severe Thunderstorm Warning for Sydney') == 'warning'
+    assert cat('Flood Watch for the Burdekin') == 'watch'
+    assert cat('Watch and Act: bushfire near Paluma') == 'watch'
+    assert cat('Bushwalkers Advice for the Alpine area') == 'advisory'
+    assert cat('Cancellation of heatwave warning for Victoria') == 'cancelled'
+    assert cat('Severe Thunderstorm Warning', msg_type='Cancel') == 'cancelled'
+
+
+def two_info_cap():
+    """Severe heatwave for one district, cancellation for another, as BOM sends them."""
+    info = ('<info><event>Extreme Heat</event><severity>%s</severity><expires>2026-12-15T09:50:49+00:00</expires>'
+            '<headline>%s</headline><area><areaDesc>%s</areaDesc><geocode><valueName>AMOC-AreaCode</valueName>'
+            '<value>%s</value></geocode></area></info>')
+    return ('<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2"><msgType>Update</msgType>%s%s</alert>' % (
+        info % ('Severe', 'Severe heatwave warning for Queensland', 'Peninsula', 'QLD_PW001'),
+        info % ('Moderate', 'Cancellation of heatwave warning for Queensland', 'Herbert', 'QLD_PW015'))).encode()
+
+
+def test_mixed_warning_colours_each_part_and_announces_the_active_one(tmp_path):
+    feed, rec = make_feed(tmp_path)
+    feed.update({'IDQ21013': two_info_cap()}, now=NOW)
+    colours = {x.get('uid'): x.find('detail/strokeColor').get('value') for x in rec.last('u-d-f')}
+    assert colours == {'forewarned.QLD.IDQ21013.0.QLD_PW001.0': str(0xFFE53935 - (1 << 32)),
+                       'forewarned.QLD.IDQ21013.1.QLD_PW015.0': str(0xFF43A047 - (1 << 32))}
+    text = rec.last('b-t-f')[0].find('detail/remarks').text
+    assert text.startswith('[BOM WARNING] Severe heatwave') and 'Herbert' not in text
+
+
+def test_watch_is_orange_and_announced_as_watch(tmp_path):
+    feed, rec = make_feed(tmp_path)
+    feed.update({'IDQ20885': cap(headline='Flood Watch for the Burdekin', codes=('QLD_PW015',))}, now=NOW)
+    assert rec.last('u-d-f')[0].find('detail/strokeColor').get('value') == str(0xFFFB8C00 - (1 << 32))
+    assert rec.last('b-t-f')[0].find('detail/remarks').text.startswith('[BOM WATCH]')
+
+
+def test_cancellation_never_announced_is_drawn_but_not_chatted(tmp_path):
+    feed, rec = make_feed(tmp_path)
+    feed.update({'IDN21033': cap(msg_type='Cancel', codes=('NSW_PW001',))}, now=NOW)
+    nsw, rec2 = make_feed(tmp_path, channel='NSW')
+    nsw.update({'IDN21033': cap(msg_type='Cancel', codes=('NSW_PW001',))}, now=NOW)
+    assert len(rec2.last('u-d-f')) == 1 and not rec2.last('b-t-f')
