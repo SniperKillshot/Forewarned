@@ -13,18 +13,21 @@ logger = logging.getLogger(__name__)
 class WeatherMonitor:
     """Monitor weather alerts from Australian Bureau of Meteorology"""
     
-    def __init__(self, config: Dict, ha_client, shared_state: Dict = None):
+    def __init__(self, config: Dict, ha_client, shared_state: Dict = None, tak_feed=None):
         """
         Initialize weather monitor
-        
+
         Args:
             config: Configuration dictionary
             ha_client: Home Assistant client instance
             shared_state: Shared state dictionary for web UI
+            tak_feed: Optional TakFeed; gets every Queensland CAP warning each cycle
         """
         self.config = config
         self.ha_client = ha_client
         self.shared_state = shared_state
+        self.tak_feed = tak_feed
+        self._cap_docs = None  # {product id: CAP XML} from the last successful fetch
         self.check_interval = config.get('check_interval', 300)
         self.ftp_host = 'ftp.bom.gov.au'
         self.warnings_path = '/anon/gen/fwo'
@@ -73,12 +76,21 @@ class WeatherMonitor:
             # Update alerts back in async context
             if current_alerts is not None:
                 await self.update_alerts(current_alerts)
-                
+
+            # The TAK feed shows every Queensland warning, not only Townsville's.
+            # Skipped when the FTP fetch failed, so a dropout doesn't clear the map.
+            if self.tak_feed is not None and self._cap_docs is not None:
+                try:
+                    await asyncio.to_thread(self.tak_feed.update, self._cap_docs)
+                except Exception as e:
+                    logger.error(f"TAK feed error: {e}")
+
         except Exception as e:
             logger.error(f"FTP connection error: {e}")
     
     def _fetch_ftp_warnings(self) -> Dict:
         """Fetch warnings from BOM FTP (runs in thread pool)"""
+        self._cap_docs = None
         try:
             with FTP(self.ftp_host) as ftp:
                 ftp.login()  # Anonymous login
@@ -95,32 +107,41 @@ class WeatherMonitor:
                 
                 # Process warning files
                 current_alerts = {}
+                cap_docs = {}
                 parsed_count = 0
                 for filename in files:
                     try:
-                        result = self._process_ftp_file(ftp, filename, current_alerts)
+                        result = self._process_ftp_file(ftp, filename, current_alerts, cap_docs)
                         if result:
                             parsed_count += 1
                     except Exception as e:
                         logger.error(f"Error processing {filename}: {e}")
-                
+
                 logger.info(f"Successfully parsed {parsed_count} warning files")
-                
+
+                # A CAP file that failed to download would look like a warning ending
+                expected = {f.split('.')[0].upper() for f in files if f.lower().endswith('.cap.xml')}
+                missing = expected - set(cap_docs)
+                if missing:
+                    logger.warning(f"TAK feed skipped this cycle: could not read {', '.join(sorted(missing))}")
+                else:
+                    self._cap_docs = cap_docs
                 return current_alerts
                 
         except Exception as e:
             logger.error(f"FTP error: {e}")
             return {}
     
-    def _process_ftp_file(self, ftp: FTP, filename: str, current_alerts: Dict) -> bool:
+    def _process_ftp_file(self, ftp: FTP, filename: str, current_alerts: Dict, cap_docs: Dict = None) -> bool:
         """
         Download and parse a warning XML file from FTP
-        
+
         Args:
             ftp: FTP client connection
             filename: Warning file name
             current_alerts: Dictionary to store parsed alerts
-            
+            cap_docs: If given, CAP files (*.cap.xml) are also stored here raw, by product id
+
         Returns:
             True if warning was successfully parsed
         """
@@ -129,7 +150,10 @@ class WeatherMonitor:
             xml_data = io.BytesIO()
             ftp.retrbinary(f'RETR {filename}', xml_data.write)
             xml_content = xml_data.getvalue()
-            
+
+            if cap_docs is not None and filename.lower().endswith('.cap.xml'):
+                cap_docs[filename.split('.')[0].upper()] = xml_content
+
             # Parse XML
             root = etree.fromstring(xml_content)
             

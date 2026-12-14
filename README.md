@@ -33,6 +33,13 @@ A Home Assistant addon for monitoring weather alerts and Emergency Operations Ce
   - EOC activation status tracking
   - Auto-refresh every 30 seconds
 
+- **TAK Server Feed (optional)**
+  - Every current Queensland BOM warning drawn on ATAK/WinTAK/iTAK maps as
+    filled polygons, coloured by severity, with the warning text attached
+  - GeoChat message to All Chat Rooms when a warning is issued, changes
+    headline or severity, or ends
+  - Only users sharing a TAK group with the feed's certificate see it
+
 ## Installation
 
 ### Home Assistant Add-on Store
@@ -88,6 +95,41 @@ routines:
     - script.emergency_prep
     - scene.communication_mode
 ```
+
+### TAK Server Feed
+
+Sends every current Queensland warning (not only Townsville's) to a TAK
+Server over its TLS streaming port, as the TAK user of a client certificate.
+
+BOM's CAP warnings name their areas by code (`QLD_PW015` and so on), not by
+polygon. The addon draws them from BOM's own boundary files: public warning
+districts, marine zones, fire weather districts and flood catchments. It
+downloads them once a month (about 50 MB, a minute) and caches the simplified
+Queensland shapes in `/data/tak_boundaries.json`.
+
+1. On the TAK Server, make a client certificate and put it in the group that
+   will receive the feed, e.g. `Weather`:
+   ```bash
+   cd /opt/tak/certs && ./makeCert.sh client forewarned
+   cd /opt/tak && java -jar utils/UserManager.jar certmod -g Weather certs/files/forewarned.pem
+   ```
+2. Copy `forewarned.pem`, the private key decrypted (`openssl pkey -in
+   files/forewarned.key` with the certificate password from
+   `cert-metadata.sh`) and `ca.pem` to Home Assistant as
+   `/ssl/forewarned/tak.pem`, `tak.key` and `ca.pem`.
+3. Set the addon options and restart:
+   ```yaml
+   tak_enabled: true
+   tak_host: "192.0.2.10"     # TAK Server address
+   tak_port: 8089
+   tak_callsign: "Forewarned" # name the GeoChat messages come from
+   tak_chat_enabled: true
+   ```
+4. Add the TAK users who should see warnings to the same group.
+
+Shapes are re-sent every check and go stale 30 minutes after the last one, so
+devices that connect later catch up, and a stopped addon doesn't leave old
+warnings on the map. Ended warnings are deleted from the map straight away.
 
 ## Home Assistant Integration
 

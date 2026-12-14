@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.0.67] - 2026-12-14
+### Added
+- TAK Server feed (`tak_*` options, off by default). Every current
+  Queensland BOM warning is sent to a TAK Server as filled polygons coloured
+  by CAP severity, with the warning text in the shape's remarks, plus a
+  GeoChat message when a warning is issued, changes headline or severity, or
+  ends. Polygons come from BOM's boundary files (public warning districts,
+  marine zones, fire weather districts, flood catchments), downloaded monthly
+  and cached simplified in `/data/tak_boundaries.json`, because BOM's CAP
+  warnings only name area codes. The feed connects with a TAK client
+  certificate read from `/ssl` (now mapped read-only), so only users in that
+  certificate's TAK group receive it. A cycle in which any CAP file failed to
+  download is skipped for TAK, so a dropout can't clear the map.
+
 ## [1.0.66] - 2026-08-26
 ### Fixed
 - Manual override switches reverted to OFF within seconds of being turned on
