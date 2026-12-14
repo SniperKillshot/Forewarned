@@ -15,6 +15,7 @@ from src.ha_integration import HomeAssistantClient
 from src.local_alert_manager import LocalAlertManager
 from src.voip_integration import VOIPIntegration
 from src.mqtt_integration import MQTTIntegration
+from src.tak_feed import TakChannels
 
 # Configure logging
 logging.basicConfig(
@@ -79,8 +80,23 @@ async def run_monitors():
     app_state['alert_manager'] = alert_manager
     app_state['voip_integration'] = voip_integration
     
+    # Initialize TAK Server feed (if configured)
+    tak_feed = None
+    tak_config = config.get('tak', {})
+    if tak_config.get('enabled') and tak_config.get('host'):
+        data_dir = '/data' if os.path.isdir('/data') else os.path.dirname(os.path.abspath(__file__))
+        tak_feed = TakChannels(tak_config, data_dir)
+        channels = [f.channel for f in tak_feed.feeds]
+        if channels:
+            logger.info(f"TAK feed enabled: {', '.join(channels)} warnings to {tak_config['host']}:{tak_config['port']}")
+        else:
+            logger.warning(f"TAK feed enabled but no state has a certificate in {tak_config['cert_dir']} - feed disabled")
+            tak_feed = None
+    elif tak_config.get('enabled'):
+        logger.warning("TAK feed enabled but tak_host is empty - feed disabled")
+
     # Initialize monitors with shared state
-    weather_monitor = WeatherMonitor(config, ha_client, app_state)
+    weather_monitor = WeatherMonitor(config, ha_client, app_state, tak_feed=tak_feed)
     eoc_monitor = EOCMonitor(config, ha_client, app_state)
     
     # Start monitoring tasks

@@ -179,7 +179,20 @@ def load_config():
                 'password': default_config.get('mqtt_password', '')
             }
             logger.info(f"MQTT configuration loaded: enabled={default_config['mqtt']['enabled']}, broker={default_config['mqtt']['broker']}, username={'(set)' if default_config['mqtt']['username'] else '(none)'}, password={'(set)' if default_config['mqtt']['password'] else '(none)'}")
-            
+
+        # Build TAK Server feed configuration from flat addon options
+        if any(key.startswith('tak_') for key in default_config.keys()):
+            default_config['tak'] = {
+                'enabled': default_config.get('tak_enabled', False),
+                'host': default_config.get('tak_host', ''),
+                'port': default_config.get('tak_port', 8089),
+                'cert_dir': default_config.get('tak_cert_dir', '/ssl/forewarned'),
+                'states': default_config.get('tak_states') or ['QLD', 'NSW', 'VIC', 'SA', 'WA', 'TAS', 'NT'],
+                'callsign': default_config.get('tak_callsign', 'Forewarned'),
+                'chat_enabled': default_config.get('tak_chat_enabled', True),
+            }
+            logger.info(f"TAK feed configuration loaded: enabled={default_config['tak']['enabled']}, host={default_config['tak']['host'] or '(none)'}:{default_config['tak']['port']}")
+
     except Exception as e:
         logger.error(f"Error loading configuration: {e}")
         

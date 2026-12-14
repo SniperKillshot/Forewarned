@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.0.67] - 2026-12-14
+### Added
+- TAK Server feed (`tak_*` options, off by default). Every current BOM
+  warning in Australia is sent to a TAK Server as filled polygons coloured by
+  warning type (warning red, watch orange, advice yellow, cancelled dashed
+  green), worked out per CAP info block from the headline because BOM's CAP
+  has no explicit level. The warning text is in the shape's details, and a
+  GeoChat message goes out when a warning is issued, changes, is cancelled or
+  ends.
+- One channel per state (TAK groups `Weather-QLD` ... `Weather-NT`, ACT in
+  NSW), each sent with its own client certificate from `/ssl/forewarned/`
+  (now mapped read-only), because the TAK Server delivers a client's traffic
+  to all of its groups. ATAK users switch the state channels on and off.
+  `tak_states` picks which states are sent; a state without a certificate is
+  skipped.
+- Polygons come from BOM's boundary files (public warning districts, marine
+  zones, fire weather districts, flood catchments), downloaded monthly and
+  cached simplified in `/data/tak_boundaries.json`, because BOM's CAP
+  warnings only name area codes. National warnings are split by the state of
+  each area.
+- With the feed on, the other states' CAP files are downloaded too. A cycle
+  in which any CAP file failed to download is skipped for TAK, so a dropout
+  can't clear the map.
+
 ## [1.0.66] - 2026-08-26
 ### Fixed
 - Manual override switches reverted to OFF within seconds of being turned on

@@ -1,13 +1,13 @@
 {
   "name": "Forewarned",
-  "version": "1.0.66",
+  "version": "1.0.67",
   "slug": "forewarned",
   "description": "Weather alerting and EOC state monitoring with automated routine activation",
   "arch": ["armhf", "armv7", "aarch64", "amd64", "i386"],
   "startup": "application",
   "boot": "auto",
   "init": false,
-  "map": ["config:rw"],
+  "map": ["config:rw", "ssl:ro"],
   "options": {
     "check_interval": 300,
     "location": "Townsville",
@@ -32,7 +32,14 @@
     "mqtt_broker": "core-mosquitto",
     "mqtt_port": 1883,
     "mqtt_username": "",
-    "mqtt_password": ""
+    "mqtt_password": "",
+    "tak_enabled": false,
+    "tak_host": "",
+    "tak_port": 8089,
+    "tak_cert_dir": "/ssl/forewarned",
+    "tak_states": ["QLD", "NSW", "VIC", "SA", "WA", "TAS", "NT"],
+    "tak_callsign": "Forewarned",
+    "tak_chat_enabled": true
   },
   "schema": {
     "check_interval": "int",
@@ -58,7 +65,14 @@
     "mqtt_broker": "str?",
     "mqtt_port": "port?",
     "mqtt_username": "str?",
-    "mqtt_password": "password?"
+    "mqtt_password": "password?",
+    "tak_enabled": "bool?",
+    "tak_host": "str?",
+    "tak_port": "port?",
+    "tak_cert_dir": "str?",
+    "tak_states": ["list(QLD|NSW|VIC|SA|WA|TAS|NT)"],
+    "tak_callsign": "str?",
+    "tak_chat_enabled": "bool?"
   },
   "ports": {
     "5000/tcp": 5000

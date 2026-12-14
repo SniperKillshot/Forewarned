@@ -33,6 +33,14 @@ A Home Assistant addon for monitoring weather alerts and Emergency Operations Ce
   - EOC activation status tracking
   - Auto-refresh every 30 seconds
 
+- **TAK Server Feed (optional)**
+  - Every current BOM warning in Australia drawn on ATAK/WinTAK/iTAK maps as
+    filled polygons, coloured by type (warning, watch, advice, cancelled),
+    with the warning text attached
+  - GeoChat message when a warning is issued, changes headline or severity,
+    or ends
+  - One TAK channel per state, which users switch on and off in ATAK
+
 ## Installation
 
 ### Home Assistant Add-on Store
@@ -88,6 +96,71 @@ routines:
     - script.emergency_prep
     - scene.communication_mode
 ```
+
+### TAK Server Feed
+
+Sends every current BOM warning in Australia to a TAK Server over its TLS
+streaming port, as one **channel per state**: TAK groups `Weather-QLD`,
+`Weather-NSW`, `Weather-VIC`, `Weather-SA`, `Weather-WA`, `Weather-TAS` and
+`Weather-NT` (ACT warnings are in NSW). ATAK shows each group a user belongs
+to as a channel they can switch on and off themselves.
+
+The TAK Server delivers a client's traffic to every group that client is in,
+so each state needs its own client certificate, in its own group.
+
+BOM's CAP warnings name their areas by code (`QLD_PW015` and so on), not by
+polygon. The addon draws them from BOM's own boundary files: public warning
+districts, marine zones, fire weather districts and flood catchments. It
+downloads them once a month (about 60 MB, a minute or two) and caches the
+simplified shapes in `/data/tak_boundaries.json`.
+
+1. On the TAK Server, make a certificate per state, each in its state's group:
+   ```bash
+   cd /opt/tak/certs
+   for S in QLD NSW VIC SA WA TAS NT; do
+     s=$(echo $S | tr A-Z a-z)
+     ./makeCert.sh client forewarned-$s
+     (cd /opt/tak && java -jar utils/UserManager.jar certmod -g Weather-$S certs/files/forewarned-$s.pem)
+   done
+   ```
+2. Copy each certificate and its private key, decrypted (`openssl pkey -in
+   files/forewarned-qld.key` with the certificate password from
+   `cert-metadata.sh`), plus `ca.pem`, to Home Assistant's
+   `/ssl/forewarned/` as `qld.pem`, `qld.key`, `nsw.pem`, `nsw.key`, ...
+   and `ca.pem`. A state without both files is left out.
+3. Set the addon options and restart:
+   ```yaml
+   tak_enabled: true
+   tak_host: "192.0.2.10"     # TAK Server address
+   tak_port: 8089
+   tak_states: [QLD, NSW, VIC, SA, WA, TAS, NT]
+   tak_callsign: "Forewarned" # GeoChat sender is "Forewarned QLD" etc.
+   tak_chat_enabled: true
+   ```
+4. Add TAK users to the `Weather-*` groups they may follow. In ATAK they
+   then turn each state's channel on or off.
+
+Each state's warning areas are drawn as filled polygons coloured by warning
+type, with the warning text in the shape's details:
+
+| Type | Colour | Taken from the headline |
+|---|---|---|
+| Warning | Red | anything not below |
+| Watch | Orange | "Watch" (Flood Watch, Watch and Act) |
+| Advice | Yellow | "Advice" or "Advisory" |
+| Cancelled | Green, dashed, fainter | "Cancellation", or a CAP Cancel message |
+
+BOM's CAP has no explicit warning level, so the type comes from the wording.
+One BOM product can mix types: a heatwave warning often carries a
+cancellation for some districts, and each part gets its own colour.
+Cancelled areas stay on the map until BOM stops listing the cancellation.
+
+GeoChat messages go to All Chat Rooms in that channel when a warning is
+issued (`[BOM WARNING]`, `[BOM WATCH]`, `[BOM ADVICE]`), changes
+(`[BOM UPDATE]`), is cancelled (`[BOM CANCELLED]`) or ends (`[BOM ENDED]`).
+Shapes are re-sent every check and go stale 30 minutes after the last one, so
+devices that connect later catch up, and a stopped addon doesn't leave old
+warnings on the map. Ended warnings are deleted from the map straight away.
 
 ## Home Assistant Integration
 
