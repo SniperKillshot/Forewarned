@@ -16,6 +16,7 @@ from src.local_alert_manager import LocalAlertManager
 from src.voip_integration import VOIPIntegration
 from src.mqtt_integration import MQTTIntegration
 from src.tak_feed import TakChannels
+from src.fire_feed import FireFeed, STATES as FIRE_STATES
 
 # Configure logging
 logging.basicConfig(
@@ -95,15 +96,32 @@ async def run_monitors():
     elif tak_config.get('enabled'):
         logger.warning("TAK feed enabled but tak_host is empty - feed disabled")
 
+    # State fire and emergency incidents, one TAK channel per state (Fires-NSW, Fires-QLD, ...)
+    fire_feeds = []
+    if tak_config.get('enabled') and tak_config.get('host') and tak_config.get('fires_enabled'):
+        data_dir = '/data' if os.path.isdir('/data') else os.path.dirname(os.path.abspath(__file__))
+        for state in tak_config.get('fires_states') or FIRE_STATES:
+            if state.upper() not in FIRE_STATES:
+                logger.warning(f"TAK fire feed: unknown state {state!r} ignored")
+                continue
+            feed = FireFeed(tak_config, data_dir, state)
+            missing = feed.certificates_present()
+            if missing:
+                logger.warning(f"TAK fire feed {feed.channel} off, missing {', '.join(missing)}")
+                continue
+            fire_feeds.append(feed)
+        if fire_feeds:
+            logger.info(f"TAK fire feeds enabled: {', '.join(f.channel for f in fire_feeds)} every "
+                        f"{fire_feeds[0].interval}s to {tak_config['host']}:{tak_config['port']}")
+
     # Initialize monitors with shared state
     weather_monitor = WeatherMonitor(config, ha_client, app_state, tak_feed=tak_feed)
     eoc_monitor = EOCMonitor(config, ha_client, app_state)
     
     # Start monitoring tasks
-    await asyncio.gather(
-        weather_monitor.start(),
-        eoc_monitor.start()
-    )
+    tasks = [weather_monitor.start(), eoc_monitor.start()]
+    tasks += [feed.start() for feed in fire_feeds]
+    await asyncio.gather(*tasks)
 
 
 def start_monitoring():

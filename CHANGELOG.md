@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.0.68] - 2026-12-19
+### Added
+- TAK fire feed (`tak_fires_enabled`, off by default): NSW RFS incidents from
+  the Fires Near Me feed on their own TAK channel, group `Fires-NSW`, with the
+  certificate `fires-nsw.pem`. Each incident is a marker with an icon from the
+  new Fires iconset (`tak/fires-iconset.zip`): flame, burn-off or non-fire
+  shape, coloured by alert level. Fireground outlines become polygons in the
+  same colour. GeoChat announces Watch and Act and Emergency Warning changes.
+  Polled every `tak_fires_interval` seconds (default 300).
+- Fire feeds for QLD, VIC, SA, WA, TAS and ACT as well (`tak_fires_states`),
+  one channel each (`Fires-<STATE>`, certificate `fires-<state>.pem`).
+  Incidents come from dispatch feeds where published (QFD ESCAD, CFS/MFS, DFES,
+  TFS, ESA, VicEmergency), with each state's CAP-AU warnings joined on by id or
+  location for warning levels, dashed warning areas and extra details. NSW is
+  enriched from the RFS CAP feed. NT is left out at PFES's request.
+- Cyclone forecast tracks on the TAK weather channels: BOM's Tropical Cyclone
+  Forecast Track Map GIS products (only on the FTP while a system is tracked)
+  drawn as the likely tracks cone, wind areas by strength (now filled, forecast
+  dashed), observed and forecast tracks, and category-coloured cyclone icons
+  at the current and forecast positions. GeoChat announces new systems,
+  category changes and the end of tracking.
+- The iconset is now named Forewarned (same UID), with Fires and Cyclones
+  groups.
+
 ## [1.0.67] - 2026-12-14
 ### Added
 - TAK Server feed (`tak_*` options, off by default). Every current BOM

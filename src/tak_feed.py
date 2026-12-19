@@ -85,14 +85,15 @@ def read_dbf(data):
     return rows
 
 
-def read_shp_polygons(data):
-    """One entry per shapefile record: a list of rings of (lon, lat), or None if not a polygon."""
+def read_shp_polygons(data, shape_types=(5, 15, 25)):
+    """One entry per shapefile record: a list of rings (or line parts) of (lon, lat), or None if
+    not one of shape_types. Polygons by default; pass (3, 13, 23) for polylines."""
     out, pos = [], 100
     while pos + 8 <= len(data):
         words = struct.unpack('>i', data[pos + 4:pos + 8])[0]
         content = data[pos + 8:pos + 8 + words * 2]
         pos += 8 + words * 2
-        if len(content) < 44 or struct.unpack('<i', content[:4])[0] not in (5, 15, 25):
+        if len(content) < 44 or struct.unpack('<i', content[:4])[0] not in shape_types:
             out.append(None)
             continue
         nparts, npoints = struct.unpack('<ii', content[36:44])
@@ -101,6 +102,20 @@ def read_shp_polygons(data):
         coords = struct.unpack('<%dd' % (2 * npoints), content[base:base + 16 * npoints])
         points = list(zip(coords[0::2], coords[1::2]))
         out.append([points[parts[k]:parts[k + 1]] for k in range(nparts)])
+    return out
+
+
+def read_shp_points(data):
+    """One (lon, lat) per shapefile record, or None if the record isn't a point."""
+    out, pos = [], 100
+    while pos + 8 <= len(data):
+        words = struct.unpack('>i', data[pos + 4:pos + 8])[0]
+        content = data[pos + 8:pos + 8 + words * 2]
+        pos += 8 + words * 2
+        if len(content) >= 20 and struct.unpack('<i', content[:4])[0] in (1, 11, 21):
+            out.append(struct.unpack('<2d', content[4:20]))
+        else:
+            out.append(None)
     return out
 
 
@@ -366,6 +381,27 @@ def warning_message(kind, warning_summary):
     return '\n'.join(lines)
 
 
+def send_tls(host, port, cert, key, ca, events):
+    """Send CoT events to a TAK Server's client-certificate TLS port (8089)."""
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=ca)
+    ctx.check_hostname = False  # TAK's certificate is pinned to its own CA instead
+    ctx.load_cert_chain(cert, key)
+    with socket.create_connection((host, port), timeout=20) as raw:
+        with ctx.wrap_socket(raw) as conn:
+            for event in events:
+                conn.sendall(event.encode('utf-8'))
+            # Read what the server sends back (other clients' traffic) for a moment before
+            # closing: closing with unread data resets the connection, which can lose the tail
+            # of what we sent.
+            conn.settimeout(1.0)
+            deadline = time.monotonic() + 2
+            try:
+                while time.monotonic() < deadline and conn.recv(65536):
+                    pass
+            except (socket.timeout, ssl.SSLError, OSError):
+                pass
+
+
 # --- Channels ---------------------------------------------------------------
 
 STATES = ['QLD', 'NSW', 'VIC', 'SA', 'WA', 'TAS', 'NT']
@@ -455,6 +491,7 @@ class TakFeed:
         state.setdefault('sender_uid', 'Forewarned-%s-%s' % (self.channel, uuid.uuid4().hex[:12]))
         state.setdefault('sent_uids', [])
         state.setdefault('warnings', {})
+        state.setdefault('cyclones', {})
         return state
 
     def _save_state(self):
@@ -463,8 +500,11 @@ class TakFeed:
             json.dump(self.state, f)
         os.replace(tmp, self.state_path)
 
-    def update(self, cap_docs, now=None):
-        """cap_docs: {product id: CAP XML bytes} for every warning BOM currently lists, any state."""
+    def update(self, cap_docs, now=None, tracks=None):
+        """cap_docs: {product id: CAP XML bytes} for every warning BOM currently lists, any state.
+        tracks: {product id: zip bytes} for every cyclone forecast track map BOM currently lists,
+        or None if they weren't fetched (cyclones on the map are then left as they are)."""
+        from src import cyclone_tracks
         now = now or datetime.now(timezone.utc)
         boundaries = self.boundaries.get(now.timestamp())
         stale = now + timedelta(seconds=self.stale_after)
@@ -515,7 +555,19 @@ class TakFeed:
                             uids.add(uid)
                             events.append(shape_cot(uid, ring, info['event'] or pid, info, now, stale))
 
+        # Cyclone forecast track maps
+        systems, tracks_failed = cyclone_tracks.systems_for_channel(tracks, self.channel)
+        for system in systems.values():
+            for uid, event in cyclone_tracks.system_events(system, self.channel, 'forewarned.' + self.channel, now, stale):
+                uids.add(uid)
+                events.append(event)
+        cyclones = {ident: cyclone_tracks.cyclone_summary(s) for ident, s in systems.items()}
+        keep_cyclones = tracks is None or tracks_failed
+
         sent = set(self.state['sent_uids'])
+        if keep_cyclones:
+            uids |= {u for u in sent if '.tc.' in u}
+            cyclones = self.state['cyclones']
         if boundaries is None:
             uids |= sent  # can't redraw without boundaries: don't delete what's on the map either
         for uid in sorted(sent - uids):
@@ -542,6 +594,20 @@ class TakFeed:
             for pid in sorted(set(known) - set(summaries)):
                 if known[pid].get('category') != 'cancelled':  # a cancellation was already announced
                     events.append(chat_cot(sender, self.callsign, warning_message('ENDED', known[pid]), now))
+            if not keep_cyclones:
+                tracked = self.state['cyclones']
+                for ident, summary in sorted(cyclones.items()):
+                    before = tracked.get(ident)
+                    kind = None
+                    if before is None:
+                        kind = 'tracked'
+                    elif summary['category'] != before['category']:
+                        kind = 'upgraded' if summary['category'] > before['category'] else 'downgraded'
+                    if kind:
+                        events.append(chat_cot(sender, self.callsign, cyclone_tracks.cyclone_message(kind, summary), now))
+                for ident in sorted(set(tracked) - set(cyclones)):
+                    events.append(chat_cot(sender, self.callsign,
+                                           cyclone_tracks.cyclone_message('no longer tracked', tracked[ident]), now))
 
         if not events:
             return
@@ -552,28 +618,13 @@ class TakFeed:
             return
         self.state['sent_uids'] = sorted(uids)
         self.state['warnings'] = summaries
+        self.state['cyclones'] = cyclones
         self._save_state()
-        logger.info("TAK feed %s: %d warnings, %d shapes, %d CoT events sent",
-                    self.channel, len(summaries), len(uids), len(events))
+        logger.info("TAK feed %s: %d warnings, %d cyclones, %d shapes, %d CoT events sent",
+                    self.channel, len(summaries), len(cyclones), len(uids), len(events))
 
     def _send_tls(self, events):
-        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=self.ca)
-        ctx.check_hostname = False  # TAK's certificate is pinned to its own CA instead
-        ctx.load_cert_chain(self.cert, self.key)
-        with socket.create_connection((self.host, self.port), timeout=20) as raw:
-            with ctx.wrap_socket(raw) as conn:
-                for event in events:
-                    conn.sendall(event.encode('utf-8'))
-                # Read what the server sends back (other clients' traffic) for a moment before
-                # closing: closing with unread data resets the connection, which can lose the tail
-                # of what we sent.
-                conn.settimeout(1.0)
-                deadline = time.monotonic() + 2
-                try:
-                    while time.monotonic() < deadline and conn.recv(65536):
-                        pass
-                except (socket.timeout, ssl.SSLError, OSError):
-                    pass
+        send_tls(self.host, self.port, self.cert, self.key, self.ca, events)
 
 
 class TakChannels:
@@ -596,9 +647,9 @@ class TakChannels:
             sender = sender_factory(channel) if sender_factory else None
             self.feeds.append(TakFeed(config, data_dir, channel, self.boundaries, sender=sender))
 
-    def update(self, cap_docs, now=None):
+    def update(self, cap_docs, now=None, tracks=None):
         for feed in self.feeds:
             try:
-                feed.update(cap_docs, now)
+                feed.update(cap_docs, now, tracks)
             except Exception as e:
                 logger.error("TAK feed %s: %s", feed.channel, e)

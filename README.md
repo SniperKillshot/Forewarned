@@ -40,6 +40,9 @@ A Home Assistant addon for monitoring weather alerts and Emergency Operations Ce
   - GeoChat message when a warning is issued, changes headline or severity,
     or ends
   - One TAK channel per state, which users switch on and off in ATAK
+  - Fire and emergency incidents for every state but NT (dispatch feeds plus
+    CAP-AU warnings) as icons, firegrounds and warning areas, one channel per
+    state (`Fires-NSW`, `Fires-QLD`, ...)
 
 ## Installation
 
@@ -161,6 +164,87 @@ issued (`[BOM WARNING]`, `[BOM WATCH]`, `[BOM ADVICE]`), changes
 Shapes are re-sent every check and go stale 30 minutes after the last one, so
 devices that connect later catch up, and a stopped addon doesn't leave old
 warnings on the map. Ended warnings are deleted from the map straight away.
+
+#### Cyclone tracks
+
+While BOM is tracking a tropical cyclone or low, its Tropical Cyclone Forecast
+Track Map is also published as GIS data (`IDQ65248`-`IDQ65252`, `IDD65401`,
+`IDD65402`, `IDD65408`, `IDD65409`, `IDW60266`-`IDW60268`, `IDW60283` as zips
+on the FTP; they only exist while a system is active). Each is drawn on its
+state's channel (QLD, NSW for `IDQ65252`, NT, WA):
+
+- The likely tracks area (the cone) in grey, and the watch and warning zones as
+  dashed orange and red outlines.
+- Wind areas: gale orange, storm red, hurricane purple; filled for now,
+  dashed outlines for forecast times.
+- The observed track as a solid line, the forecast track dashed.
+- A cyclone icon at the current position and at each forecast position,
+  coloured by category with the number on it (L for a tropical low): solid
+  for now, hollow for forecasts. Icons are in the Cyclones group of the
+  Forewarned iconset (`tak/fires-iconset.zip`).
+
+GeoChat posts `[BOM CYCLONE] TC <name> tracked`, `upgraded`, `downgraded` and
+`no longer tracked`. If a track map fails to download or parse, the cyclone
+shapes already on the map are left as they are for that cycle.
+
+### TAK Fire Feeds (all states but NT)
+
+With `tak_fires_enabled: true` (and the TAK feed configured above), each state
+in `tak_fires_states` gets its own channel, TAK group `Fires-<STATE>`, sent
+with the certificate `fires-<state>.pem` / `fires-<state>.key` in
+`tak_cert_dir`, every `tak_fires_interval` seconds (default 300). Incidents come
+from the state's dispatch feed where it has one, with its CAP-AU warnings merged
+in for warning levels, warning areas and extra details:
+
+| State | Incidents from | CAP-AU merged | Joined by |
+|---|---|---|---|
+| NSW | RFS major incidents (GeoJSON) | RFS CAP (fuel, resources, fire danger, evacuation) | incident id |
+| QLD | QFD ESCAD dispatch (all jobs, with vehicles) | QFD bushfire alerts | location |
+| VIC | VicEmergency (incidents, warnings, burn areas from the last 3 days) | warnings in the same feed | location |
+| SA | CFS/MFS current incidents | SA CAP-AU | incident id |
+| WA | DFES incidents | DFES CAP-AU | CAD id |
+| TAS | TFS incidents (KML) | TasALERT CAP-AU | location |
+| ACT | ESA incidents (ambulance jobs left out) | none published | |
+
+"Location" means the incident lies inside the alert's polygon or within 5 km of
+its point. A warning raises an incident's level but never lowers it; an alert
+that matches no incident becomes a marker of its own. NT is left out because
+PFES's incident file asks not to be used or republished. If any of a state's
+feeds can't be fetched, that state skips the cycle rather than clearing the map.
+
+```sh
+cd /opt/tak/certs
+for s in nsw qld vic sa wa tas act; do
+  ./makeCert.sh client forewarned-fires-$s
+  (cd /opt/tak && java -jar utils/UserManager.jar certmod -g Fires-${s^^} certs/files/forewarned-fires-$s.pem)
+done
+# copy each pem and decrypted key to /ssl/forewarned/fires-<state>.pem / .key
+```
+
+Each incident is a marker whose icon comes from the **Fires iconset**
+(`tak/fires-iconset.zip`, built by `tools/make_fire_iconset.py`). The shape
+gives the kind and the colour the alert level:
+
+| Shape | Kind | | Colour | Alert level |
+|---|---|---|---|---|
+| Flame | Fire | | Red | Emergency Warning |
+| Flame on a square | Hazard reduction, burn-off | | Orange | Watch and Act |
+| Triangle with ! | Non-fire job (MVA, storm, alarm) | | Yellow | Advice |
+| | | | Blue | Not Applicable, still active |
+| | | | Grey | Not Applicable, under control |
+
+Fireground outlines are solid polygons and CAP warning areas dashed, in the incident's colour.
+Clients need the iconset imported once: hand it out with the TAK Server's
+connection profile or Data Sync, or import the zip in ATAK. Without it a
+marker shows as a spot in the same colour. Fireground outlines in the feed are
+drawn as polygons in the incident's colour, and the marker's details carry the
+location, status, size, agency and update time.
+
+A GeoChat message (`[RFS WATCH AND ACT]`, `[RFS EMERGENCY WARNING]`,
+`[RFS DOWNGRADED TO ...]`, `[RFS NO LONGER LISTED]`) goes to All Chat Rooms
+when an incident reaches, changes from or leaves Watch and Act or Emergency
+Warning; `tak_fires_chat_enabled: false` turns that off. Incidents that drop
+out of the feed are deleted from the map.
 
 ## Home Assistant Integration
 
