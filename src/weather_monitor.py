@@ -28,6 +28,7 @@ class WeatherMonitor:
         self.shared_state = shared_state
         self.tak_feed = tak_feed
         self._cap_docs = None  # {product id: CAP XML} from the last successful fetch
+        self._track_zips = None  # {product id: cyclone forecast track map zip}, same fetch
         self.check_interval = config.get('check_interval', 300)
         self.ftp_host = 'ftp.bom.gov.au'
         self.warnings_path = '/anon/gen/fwo'
@@ -81,7 +82,7 @@ class WeatherMonitor:
             # Skipped when the FTP fetch failed, so a dropout doesn't clear the map.
             if self.tak_feed is not None and self._cap_docs is not None:
                 try:
-                    await asyncio.to_thread(self.tak_feed.update, self._cap_docs)
+                    await asyncio.to_thread(self.tak_feed.update, self._cap_docs, None, self._track_zips)
                 except Exception as e:
                     logger.error(f"TAK feed error: {e}")
 
@@ -91,6 +92,7 @@ class WeatherMonitor:
     def _fetch_ftp_warnings(self) -> Dict:
         """Fetch warnings from BOM FTP (runs in thread pool)"""
         self._cap_docs = None
+        self._track_zips = None
         try:
             with FTP(self.ftp_host) as ftp:
                 ftp.login()  # Anonymous login
@@ -131,6 +133,22 @@ class WeatherMonitor:
                         except Exception as e:
                             logger.error(f"Error downloading {filename}: {e}")
                     cap_files += others
+
+                    # Cyclone forecast track maps (only listed while a system is tracked)
+                    from src.cyclone_tracks import TRACK_PRODUCTS
+                    track_zips = {}
+                    for filename in file_list:
+                        pid = filename.split('.')[0].upper()
+                        if filename.lower().endswith('.zip') and pid in TRACK_PRODUCTS:
+                            try:
+                                buf = io.BytesIO()
+                                ftp.retrbinary(f'RETR {filename}', buf.write)
+                                track_zips[pid] = buf.getvalue()
+                            except Exception as e:
+                                logger.error(f"Error downloading {filename}: {e}")
+                                track_zips = None  # leave cyclones on the map as they are
+                                break
+                    self._track_zips = track_zips
 
                 # A CAP file that failed to download would look like a warning ending
                 expected = {f.split('.')[0].upper() for f in cap_files}

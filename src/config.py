@@ -190,6 +190,10 @@ def load_config():
                 'states': default_config.get('tak_states') or ['QLD', 'NSW', 'VIC', 'SA', 'WA', 'TAS', 'NT'],
                 'callsign': default_config.get('tak_callsign', 'Forewarned'),
                 'chat_enabled': default_config.get('tak_chat_enabled', True),
+                'fires_enabled': default_config.get('tak_fires_enabled', False),
+                'fires_interval': default_config.get('tak_fires_interval', 300),
+                'fires_states': default_config.get('tak_fires_states') or ['NSW', 'QLD', 'VIC', 'SA', 'WA', 'TAS', 'ACT'],
+                'fires_chat_enabled': default_config.get('tak_fires_chat_enabled', True),
             }
             logger.info(f"TAK feed configuration loaded: enabled={default_config['tak']['enabled']}, host={default_config['tak']['host'] or '(none)'}:{default_config['tak']['port']}")
 

@@ -1,6 +1,6 @@
 {
   "name": "Forewarned",
-  "version": "1.0.67",
+  "version": "1.0.68",
   "slug": "forewarned",
   "description": "Weather alerting and EOC state monitoring with automated routine activation",
   "arch": ["armhf", "armv7", "aarch64", "amd64", "i386"],
@@ -39,7 +39,11 @@
     "tak_cert_dir": "/ssl/forewarned",
     "tak_states": ["QLD", "NSW", "VIC", "SA", "WA", "TAS", "NT"],
     "tak_callsign": "Forewarned",
-    "tak_chat_enabled": true
+    "tak_chat_enabled": true,
+    "tak_fires_enabled": false,
+    "tak_fires_interval": 300,
+    "tak_fires_states": ["NSW", "QLD", "VIC", "SA", "WA", "TAS", "ACT"],
+    "tak_fires_chat_enabled": true
   },
   "schema": {
     "check_interval": "int",
@@ -72,7 +76,11 @@
     "tak_cert_dir": "str?",
     "tak_states": ["list(QLD|NSW|VIC|SA|WA|TAS|NT)"],
     "tak_callsign": "str?",
-    "tak_chat_enabled": "bool?"
+    "tak_chat_enabled": "bool?",
+    "tak_fires_enabled": "bool?",
+    "tak_fires_interval": "int(60,3600)?",
+    "tak_fires_states": ["list(NSW|QLD|VIC|SA|WA|TAS|ACT)"],
+    "tak_fires_chat_enabled": "bool?"
   },
   "ports": {
     "5000/tcp": 5000
